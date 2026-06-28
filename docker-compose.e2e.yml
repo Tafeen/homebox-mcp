@@ -1,0 +1,65 @@
+# Docker Compose for E2E testing against a real Homebox instance.
+# Usage: just test-e2e
+#
+# Homebox is PINNED to v0.26.2 — the version the MCP server is built and
+# tested against. Bump the pin (and the e2e suite) together when you upgrade.
+#
+# Architecture:
+#   homebox  : real Homebox v0.26.2 on host port 31745 (container 7745)
+#   mcp-server: this repo's Docker image on host port 31746 (container 8000)
+services:
+  homebox:
+    # Pinned to v0.26.2 — the version the MCP server is built and tested
+    # against. Bump the pin (and the e2e suite) together when you upgrade.
+    image: ghcr.io/sysadminsmedia/homebox:0.26.2
+    container_name: homebox-e2e
+    restart: "no"
+    environment:
+      HBOX_LOG_LEVEL: info
+      HBOX_OPTIONS_ALLOW_ANALYTICS: "false"
+      HBOX_AUTH_API_KEY_PEPPER: "e2e-test-pepper-32chars-random-str!"
+      HBOX_DEMO: "true"
+    ports:
+      - "31745:7745"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:7745/api/v1/status"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 5s
+
+  mcp-server:
+    image: homebox-mcp:e2e
+    container_name: homebox-mcp-e2e
+    restart: "no"
+    depends_on:
+      homebox:
+        condition: service_healthy
+    environment:
+      HOMEBOX_BASE_URL: "http://homebox:7745"
+      HOMEBOX_USERNAME: "e2e@test.local"
+      HOMEBOX_PASSWORD: "e2e-test-password-123!"
+      FASTMCP_HOST: "0.0.0.0"
+      FASTMCP_PORT: "8000"
+    ports:
+      - "31746:8000"
+    healthcheck:
+      # /mcp rejects GET with 406 (no Accept header for SSE); that still
+      # proves uvicorn is up and the route is wired.
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import sys, urllib.request, urllib.error
+          try:
+              urllib.request.urlopen('http://localhost:8000/mcp', timeout=2)
+          except urllib.error.HTTPError as e:
+              sys.exit(0 if e.code in (200, 405, 406) else 1)
+          except Exception:
+              sys.exit(1)
+          sys.exit(0)
+      interval: 3s
+      timeout: 5s
+      retries: 30
+      start_period: 5s
